@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>The Last Gate</title>
+<script src="https://cdn.jsdelivr.net/npm/aframe@1.5.0/dist/aframe.min.js"></script>
+<style>
+html,body{margin:0;background:#000}
+#bar{position:fixed;top:8px;left:8px;z-index:9;font:14px system-ui,sans-serif;color:#dff;background:#000a;padding:6px 10px;border-radius:8px;pointer-events:none}
+</style>
+</head>
+<body>
+<div id="bar">Loading…</div>
+<a-scene cursor="rayOrigin:mouse;fuse:false" raycaster="objects:.clickable;far:100" loading-screen="enabled:false" vr-mode-ui="enabled:true">
+  <a-entity id="sky"></a-entity>
+  <a-entity id="hs"></a-entity>
+  <a-entity id="rig">
+    <a-camera id="cam" position="0 1.6 0" wasd-controls-enabled="false"></a-camera>
+    <a-entity laser-controls="hand:left" raycaster="objects:.clickable;far:100"></a-entity>
+    <a-entity laser-controls="hand:right" raycaster="objects:.clickable;far:100"></a-entity>
+  </a-entity>
+</a-scene>
+<script>
+window.addEventListener('error',e=>{const b=document.getElementById('bar');if(b)b.textContent='Error: '+e.message});
+const W=2048,H=1024,R=8,D=Math.PI/180;
+let seed=1;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
+// Equirectangular helpers: yaw 0 = straight ahead (-z), positive = right. Image seam sits at yaw 90.
+const X=y=>(((0.75+y/360)%1)+1)%1*W, Y=p=>H/2-p/90*H/2, P=d=>d*W/360;
+const mk=(w,h)=>{const c=document.createElement('canvas');c.width=w;c.height=h;return c};
+// Register a canvas in the DOM so A-Frame can use it as a texture via a #selector
+const reg=(c,id)=>{if(!document.getElementById(id)){c.id=id;c.style.display='none';document.body.appendChild(c)}return '#'+id};
+const wrap=(c,f)=>{for(const dx of[-W,0,W]){c.save();c.translate(dx,0);f();c.restore()}};
+function band(c,p0,p1,st){const g=c.createLinearGradient(0,Y(p0),0,Y(p1));st.forEach(s=>g.addColorStop(s[0],s[1]));c.fillStyle=g;c.fillRect(0,Y(p0),W,Y(p1)-Y(p0))}
+const rect=(c,yaw,p,w,h,f)=>{c.fillStyle=f;c.fillRect(X(yaw)-P(w)/2,Y(p),P(w),P(h))};
+function glow(c,x,y,r,rgb){const g=c.createRadialGradient(x,y,0,x,y,r);g.addColorStop(0,`rgba(${rgb},.9)`);g.addColorStop(1,`rgba(${rgb},0)`);c.fillStyle=g;c.fillRect(x-r,y-r,2*r,2*r)}
+function txt(c,t,yaw,p,s,col){c.fillStyle=col;c.font='bold '+s+'px Arial';c.textAlign='center';c.textBaseline='middle';c.fillText(t,X(yaw),Y(p))}
+function grain(c){for(let i=0;i<9000;i++){c.fillStyle=rnd()<.5?'rgba(255,255,255,.07)':'rgba(0,0,0,.12)';c.fillRect(rnd()*W,rnd()*H,2,2)}}
+
+// Symbols (used in the tunnel painting and on the keypad)
+function sym(k,s,col){const c=mk(s,s),g=c.getContext('2d'),m=s/2;g.fillStyle=col;g.beginPath();
+  if(k=='crescent'){g.arc(m,m,s*.4,0,7);g.fill();g.globalCompositeOperation='destination-out';g.beginPath();g.arc(m+s*.17,m-s*.05,s*.34,0,7);g.fill()}
+  else if(k=='star'){for(let i=0;i<10;i++){const a=i*Math.PI/5-Math.PI/2,r=i%2?s*.18:s*.42;g[i?'lineTo':'moveTo'](m+r*Math.cos(a),m+r*Math.sin(a))}g.fill()}
+  else if(k=='triangle'){g.moveTo(m,s*.1);g.lineTo(s*.92,s*.85);g.lineTo(s*.08,s*.85);g.fill()}
+  else{g.arc(m,m,s*.22,0,7);g.fill();for(let i=0;i<8;i++){g.save();g.translate(m,m);g.rotate(i*Math.PI/4);g.fillRect(-s*.03,-s*.44,s*.06,s*.14);g.restore()}}
+  return c}
+const SYMS=[['crescent','Crescent'],['star','Star'],['sun','Sun'],['triangle','Triangle']];
+const btnTex=k=>{if(document.getElementById('btn_'+k))return '#btn_'+k;const c=mk(128,128),g=c.getContext('2d');g.fillStyle='#16283f';g.fillRect(0,0,128,128);g.strokeStyle='#7ff';g.lineWidth=6;g.strokeRect(3,3,122,122);g.drawImage(sym(k,100,'#ffd24a'),14,14);return reg(c,'btn_'+k)};
+const HT=(()=>{const c=mk(128,128),g=c.getContext('2d');g.fillStyle='rgba(20,60,90,.8)';g.strokeStyle='#8ff';g.lineWidth=8;g.beginPath();g.arc(64,64,54,0,7);g.fill();g.stroke();g.fillStyle='#fff';g.font='bold 70px Arial';g.textAlign='center';g.textBaseline='middle';g.fillText('?',64,68);return reg(c,'tex_hot')})();
+const AT=(()=>{const c=mk(128,128),g=c.getContext('2d');g.translate(0,128);g.scale(1,-1);g.shadowColor='#fa0';g.shadowBlur=14;g.fillStyle='#ffd24a';g.beginPath();g.moveTo(64,10);g.lineTo(115,70);g.lineTo(80,70);g.lineTo(80,118);g.lineTo(48,118);g.lineTo(48,70);g.lineTo(13,70);g.closePath();g.fill();return reg(c,'tex_arrow')})();
+
+// ---------- PANORAMAS ----------
+function arena(c){
+  band(c,90,0,[[0,'#080d26'],[.5,'#1c2a5c'],[1,'#34406e']]);
+  band(c,0,-90,[[0,'#2c7a45'],[1,'#164d2c']]);
+  for(let i=0;i<24;i++){c.fillStyle=i%2?'rgba(255,255,255,.07)':'rgba(0,0,0,.08)';c.fillRect(i*W/24,Y(0),W/24,H/2)}
+  for(let r=0;r<9;r++){const a=2+r*4.6;for(let x=0;x<W;x+=22){c.fillStyle=rnd()<.07?'#c9a227':(r%2?'#2c4a8a':'#a83a4a');c.fillRect(x,Y(a+4.6)+3,18,P(4.6)-6)}}
+  c.fillStyle='rgba(0,0,0,.45)';for(let i=0;i<24;i++)c.fillRect(i*W/24,Y(43),5,P(41));
+  rect(c,0,2,360,4,'#222a3d');
+  c.strokeStyle='rgba(255,255,255,.1)';c.lineWidth=3;for(let i=0;i<24;i++){c.beginPath();c.moveTo(i*W/24,Y(44));c.lineTo(i*W/24+P(7),0);c.stroke()}
+  for(let i=0;i<12;i++)glow(c,X(i*30+15),Y(52),P(9),'255,240,200');
+  // blue tunnel mouth at yaw 150
+  const tx=X(150);c.fillStyle='#03060d';c.fillRect(tx-P(12),Y(14),P(24),P(15));c.beginPath();c.ellipse(tx,Y(14),P(12),P(9),0,0,7);c.fill();
+  glow(c,tx,Y(5),P(17),'70,170,255');txt(c,'TUNNEL B',150,30,46,'#8fd2ff');
+  // scoreboard at yaw 0
+  rect(c,0,40,46,20,'#080a12');c.strokeStyle='#667';c.lineWidth=6;c.strokeRect(X(0)-P(23),Y(40),P(46),P(20));
+  c.strokeStyle='#445';c.lineWidth=4;[-18,18].forEach(o=>{c.beginPath();c.moveTo(X(o),Y(40));c.lineTo(X(o),0);c.stroke()});
+  txt(c,'HOME 0 : 0 GUEST',0,35,62,'#ffb43a');txt(c,'FINAL  00:00',0,28,48,'#ff5a4a');txt(c,'ARENA SEALED',0,22,34,'#7ff');
+  // PA horn at yaw -70
+  rect(c,-70,26,9,7,'#8a909c');rect(c,-70,24,3,6,'#444a55');txt(c,'PA',-70,23,30,'#222');glow(c,X(-70),Y(20),P(7),'255,80,60');
+}
+const hsh=(a,b)=>{const n=Math.sin(a*127.1+b*311.7)*43758.5453;return n-Math.floor(n)};
+// Per-pixel renderer: shade(dx,dy,dz) gets the view ray direction (x right, y up, -z forward) and returns [r,g,b]
+function render(c,shade){const im=c.createImageData(W,H),d=im.data;let q=0;
+  for(let j=0;j<H;j++){const ph=(H/2-j-.5)/H*Math.PI,sp=Math.sin(ph),cp=Math.cos(ph);
+    for(let i=0;i<W;i++){const th=((i+.5)/W-.75)*2*Math.PI,v=shade(Math.sin(th)*cp,sp,-Math.cos(th)*cp);d[q++]=v[0];d[q++]=v[1];d[q++]=v[2];d[q++]=255}}
+  c.putImageData(im,0,0)}
+const toYP=(x,y,z)=>[Math.atan2(x,-z)/D,Math.atan2(y,Math.hypot(x,z))/D];
+// Concrete tunnel: 3m wide, 3m tall, eye height 1.6m, blue lamps every 6m
+function shadeT(dx,dy,dz){
+  let t=1e9,s=0;
+  if(Math.abs(dx)>1e-4){t=1.5/Math.abs(dx);s=1}
+  if(dy>1e-4){const u=1.4/dy;if(u<t){t=u;s=2}}else if(dy<-1e-4){const u=1.6/-dy;if(u<t){t=u;s=3}}
+  if(Math.abs(dz)>1e-4){const u=30/Math.abs(dz);if(u<t){t=u;s=4}}
+  const x=dx*t,y=dy*t,z=dz*t;
+  if(s==4){if(dz<0){const k=Math.max(0,1-Math.hypot(x,y)/1.3);return[50+205*k,100+145*k,160+95*k]}return[14,16,24]}
+  const n=hsh(Math.floor((s==1?z:x)*14),Math.floor((s==3?z:y)*14));let b=115+(n-.5)*34;
+  const fz=((z%3)+3)%3;if(fz<.05||fz>2.95)b*=.55;
+  let r=b,g=b*1.02,bl=b*1.06;
+  if(s==1){if(Math.abs(y+.2)<.03){b*=.6;r=g=bl=b}if(y<-.6){r=b*.62;g=b*.85;bl=b*.9}}
+  if(s==3){r*=.65;g*=.65;bl*=.7;if(Math.abs(x)<.06&&(((z%1.5)+1.5)%1.5)<.8){r=205;g=175;bl=45}}
+  if(s==2&&Math.abs(Math.abs(x)-.75)<.1){r=g=bl=58}
+  const m=((z%6)+6)%6;if(s==2&&Math.abs(x)<.22&&(m<.45||m>5.55))return[215,240,255];
+  const k0=Math.round(z/6);let L=0;for(let k=k0-1;k<=k0+1;k++){const a=z-k*6;L+=3.2/(1+.35*(x*x+(y-1.35)*(y-1.35)+a*a))}
+  const f=1-Math.min(1,t/34)*.75;
+  return[r*(.15+L*.3)*f,g*(.17+L*.58)*f,bl*(.24+L*.95)*f]}
+function tunnel(c){
+  render(c,shadeT);
+  c.globalCompositeOperation='lighter';
+  glow(c,X(-50),Y(12),P(26),'60,170,255');glow(c,X(60),Y(12),P(22),'255,190,60');glow(c,X(0),Y(0),P(16),'150,210,255');
+  c.globalCompositeOperation='source-over';
+  // glowing route map (left wall)
+  rect(c,-50,22,30,19,'#0c1824');c.strokeStyle='#9ab';c.lineWidth=5;c.strokeRect(X(-50)-P(15),Y(22),P(30),P(19));
+  txt(c,'ROUTE MAP',-50,20,32,'#8fd2ff');
+  const n=[['ARENA',-60,12],['TUNNEL',-54,16],['GREENHOUSE',-47,11],['GATE',-41,15]];
+  c.strokeStyle='#ffd24a';c.lineWidth=5;c.beginPath();n.forEach((q,i)=>{const x=X(q[1]),y=Y(q[2]);i?c.lineTo(x,y):c.moveTo(x,y)});c.stroke();
+  n.forEach(q=>{c.fillStyle='#ff5a4a';c.beginPath();c.arc(X(q[1]),Y(q[2]),9,0,7);c.fill();txt(c,q[0],q[1],q[2]-3.4,20,'#fff')});
+  // painted crescent (right wall)
+  rect(c,60,22,17,17,'#12161c');c.drawImage(sym('crescent',P(13),'#ffd24a'),X(60)-P(6.5),Y(20));
+  // green emergency exit sign at the far end
+  rect(c,0,13,7,3,'#0b3a1a');txt(c,'EXIT',0,11.5,18,'#7f7');
+  grain(c);
+}
+// Glasshouse: 7m wide, 18m long, gabled glass roof, grow lamps, night outside
+const lampL=(x,y,z)=>{let L=0;const k0=Math.round((z-1.5)/3);for(let k=k0-1;k<=k0+1;k++)for(const sx of[-1.8,1.8]){const a=z-(3*k+1.5),dd=(x-sx)**2+(y-1)**2+a*a;L+=2.4/(1+.5*dd)}return L};
+function shadeG(dx,dy,dz){
+  const hw=3.5,Z=9;let t=1e9,s=0;
+  if(Math.abs(dx)>1e-4){t=hw/Math.abs(dx);s=1}
+  const q=dy+.571*Math.abs(dx);if(q>1e-4){const u=3.4/q;if(u<t){t=u;s=2}}
+  if(dy<-1e-4){const u=1.6/-dy;if(u<t){t=u;s=3}}
+  if(Math.abs(dz)>1e-4){const u=Z/Math.abs(dz);if(u<t){t=u;s=4}}
+  const x=dx*t,y=dy*t,z=dz*t;
+  if(s==4&&dz<0&&Math.abs(x)<.9&&y<.8)return(Math.abs(x)%.45<.04)?[70,50,30]:[255,225,165];
+  const L=lampL(x,y,z);
+  if(s==3){const n=hsh(Math.floor(x*10),Math.floor(z*10));let r,g,b;
+    if(Math.abs(x)<1.2){let v=98+n*14;if(((z%.6)+.6)%.6<.04||((x%.6)+.6)%.6<.04)v*=.6;r=v;g=v;b=v*1.05}
+    else if(Math.abs(x)<1.34){r=g=b=122}else{r=46+n*24;g=33+n*12;b=26+n*8}
+    return[r*(.16+L*.95),g*(.24+L*.4),b*(.2+L*.85)]}
+  const fz=((z%3)+3)%3;let fr=(s!=4&&(fz<.06||fz>2.94));
+  if(s==1&&(Math.abs(y)<.04||Math.abs(y-1.4)<.05))fr=true;
+  if(s==2&&(Math.abs(x)%1.2)<.045)fr=true;
+  if(s==4&&(((x%1.5)+1.5)%1.5)<.06)fr=true;
+  if(y<-1.1&&s!=2){const n=hsh(Math.floor(z*6),Math.floor(y*6)),m=(y*5%1+1)%1<.12?.6:1;return[(96+n*24)*m*(.4+L),(52+n*10)*m*(.4+L*.6),(42+n*8)*m*(.4+L*.8)]}
+  if(fr)return[36*(.6+L*1.1),54*(.6+L*.7),46*(.7+L*1.1)];
+  const u=Math.min(1,Math.max(0,dy));let o=dy<0?[20,34,28]:[45-37*u,78-62*u,96-62*u];
+  const mo=dx*.5+dy*.62-dz*.6;if(mo>.997)return[245,248,255];
+  const hl=Math.pow(Math.max(0,mo),60)*120;
+  if(s==1&&y<.9&&hsh(Math.floor(z*2),Math.floor(y*3))>.55)o=[18,40,26];
+  return[o[0]*.9+6+hl,o[1]*.9+14+hl,o[2]*.9+10+hl]}
+function greenhouse(c){
+  render(c,shadeG);
+  // hidden control panel (yaw -60) and gardener's note (yaw 50)
+  rect(c,-60,6,14,10,'#3c4a50');rect(c,-60,4.5,11.5,7,'#141c20');[['#4f4',-3],['#f44',0],['#444',3]].forEach(q=>{c.fillStyle=q[0];c.beginPath();c.arc(X(-60+q[1]),Y(-.5),8,0,7);c.fill()});
+  rect(c,50,16,2.5,30,'#5a3e22');rect(c,50,12,9,11,'#f1e3a8');c.fillStyle='#8a7a4a';for(let i=0;i<5;i++)c.fillRect(X(50)-P(3.5),Y(10)+i*18,P(7),3);
+  // foliage
+  const cols=['#1d5a28','#2a7a36','#144a22','#3a8a40','#226a30'];
+  const fern=(yw,p0,sz)=>{const n=7+(rnd()*6|0);for(let k=0;k<n;k++){const ang=-Math.PI/2+(k/(n-1)-.5)*2.2,len=P(sz)*(.7+rnd()*.5),x=X(yw)+Math.cos(ang)*len*.5,y=Y(p0)+Math.sin(ang)*len*.5;c.fillStyle=cols[(rnd()*5)|0];wrap(c,()=>{c.beginPath();c.ellipse(x,y,len*.5,len*.14,ang,0,7);c.fill()})}};
+  const nd=(a,b)=>Math.abs(((a-b+540)%360)-180);
+  for(let i=0;i<90;i++){const yw=rnd()*360-180;if(nd(yw,0)<12||nd(yw,50)<7)continue;fern(yw,-38+rnd()*34,13+rnd()*18)}
+  for(let i=0;i<8;i++)fern(-60+(rnd()-.5)*18,-8+rnd()*8,16+rnd()*8);
+  for(let i=0;i<34;i++){const yw=rnd()*360-180;if(nd(yw,0)<12)continue;const x=X(yw),len=P(10+rnd()*28);c.strokeStyle='#1d4a22';c.lineWidth=4;c.beginPath();c.moveTo(x,Y(55));c.lineTo(x+8,Y(55)+len);c.stroke();for(let k=1;k<6;k++){c.fillStyle=cols[k%5];wrap(c,()=>{c.beginPath();c.ellipse(x+8*k/6,Y(55)+len*k/6,22,8,rnd()*3,0,7);c.fill()})}}
+  for(let i=0;i<70;i++){const yw=rnd()*360-180;if(nd(yw,0)<12)continue;c.fillStyle=rnd()<.5?'#d6409f':'#f0a030';wrap(c,()=>{c.beginPath();c.arc(X(yw),Y(-30+rnd()*30),5,0,7);c.fill()})}
+  // glowing grow lamps, door spill light and neon sign
+  c.globalCompositeOperation='lighter';
+  for(let k=-5;k<=4;k++)[-1.8,1.8].forEach(sx=>{const z=3*k+1.5,[yw,p]=toYP(sx,1,z);if(Math.abs(yw)<4&&z<0&&z>-3)return;glow(c,X(yw),Y(p),P(7),'255,80,190')});
+  glow(c,X(0),Y(-2),P(14),'255,210,140');glow(c,X(50),Y(8),P(8),'255,220,120');glow(c,X(-60),Y(0),P(9),'80,255,120');
+  c.globalCompositeOperation='source-over';
+  c.save();c.shadowColor='#4f4';c.shadowBlur=24;txt(c,'EXIT GARDEN',0,9,30,'#8f8');c.restore();
+  grain(c);
+}
+function gate(c,open){
+  band(c,90,0,[[0,'#27386e'],[.4,'#8a4f8c'],[.75,'#f08a5a'],[1,'#ffd88a']]);
+  glow(c,X(0),Y(2),P(45),'255,220,150');c.fillStyle='#fff3c4';c.beginPath();c.arc(X(0),Y(4),P(6),0,7);c.fill();
+  [['#5b3a6e',6,2,0],['#3a2d55',4,3,1.3],['#241c3a',3,5,2.1]].forEach(([col,a,k,ph])=>{c.fillStyle=col;c.beginPath();c.moveTo(0,H);for(let x=0;x<=W;x+=16)c.lineTo(x,Y(a*.5*(1+Math.sin(2*Math.PI*k*x/W+ph))-1));c.lineTo(W,H);c.fill()});
+  wrap(c,()=>{c.fillStyle='#4a505b';c.fillRect(X(45),Y(60),P(270),P(72))});
+  c.fillStyle='rgba(0,0,0,.18)';for(let i=0;i<27;i++)wrap(c,()=>c.fillRect(X(45)+i*P(10),Y(60),4,P(72)));
+  band(c,-12,-90,[[0,'#3a3f48'],[1,'#1b1e24']]);
+  rect(c,-45,52,5,66,'#6f7886');rect(c,45,52,5,66,'#6f7886');rect(c,0,52,95,4,'#6f7886');
+  for(let a=-42;a<=42;a+=4)if(!open||Math.abs(a)>34)rect(c,a,48,1.4,62,'#8b95a3');
+  [32,6,-8].forEach(p=>{if(open){rect(c,-39,p,10,1.5,'#6f7886');rect(c,39,p,10,1.5,'#6f7886')}else rect(c,0,p,88,1.5,'#6f7886')});
+  if(!open){rect(c,0,10,8,9,'#c9a227');glow(c,X(0),Y(5),P(6),'255,80,60')}
+  rect(c,62,14,9,14,'#14181f');rect(c,62,12.5,7,3,'#2a6a3a');for(let r=0;r<4;r++)for(let k=0;k<3;k++)rect(c,62+(k-1)*2.4,8.5-r*2.6,1.8,1.8,'#5b6573');txt(c,'KEYPAD',62,16,20,'#9fb');
+  rect(c,-62,16,12,10,'#e9dcae');txt(c,'HINT',-62,13.5,30,'#5a4020');txt(c,'scratched here',-62,10,18,'#5a4020');
+}
+
+// ---------- TOUR DATA ----------
+const S=[
+ {n:'Arena',d:arena,hs:[
+   {y:0,p:10,l:'Scoreboard',t:'The scoreboard flickers: "EXIT ROUTE: TUNNEL, GREENHOUSE, FINAL GATE." Below it, tiny text: "Remember the SYMBOL on the tunnel wall."'},
+   {y:-70,p:14,l:'Announcement',t:'ATTENTION. The arena is sealed. All visitors proceed to Tunnel B and follow the blue lights. The final gate responds only to the symbol of the tunnel.'}],
+  a:{y:150,p:5,l:'To the Tunnel',to:1}},
+ {n:'Tunnel',d:tunnel,hs:[
+   {y:-50,p:12,l:'Route Map',t:'Route map: ARENA to TUNNEL to GREENHOUSE to FINAL GATE. A note in the margin reads: "Gate code is a painted symbol."'},
+   {y:60,p:12,l:'Painted Symbol',t:'A glowing yellow CRESCENT moon is painted on the wall. Remember this symbol.'}],
+  a:{y:0,p:4,l:'To the Greenhouse',to:2}},
+ {n:'Greenhouse',d:greenhouse,hs:[
+   {y:50,p:6,l:"Gardener's Note",t:'"Locked out again. The control panel is behind the ferns on the west bench. The gate lock runs on its own battery and only trusts the symbol you remember."'},
+   {y:-60,p:1,l:'Control Panel',t:'Hidden panel: every light is dark except one green one. "GATE LOCK: BATTERY OK. INPUT REQUIRED: SYMBOL."'}],
+  a:{y:0,p:6,l:'To the Final Gate',to:3}},
+ {n:'Final Gate',d:gate,hs:[
+   {y:62,p:10,l:'Keypad',keypad:true},
+   {y:-62,p:12,l:'Hint',t:'Scratched into the wall: "You saw it in the tunnel, under the blue lights. A thin curve, like the moon on its side."'}],
+  a:{y:0,p:-8,l:'Play Again',to:0,needsEscape:true}}
+];
+
+// ---------- ENGINE ----------
+const $=id=>document.getElementById(id),cam=$('cam'),hs=$('hs'),sky=$('sky'),bar=$('bar');
+const E=(tag,at,par)=>{const e=document.createElement(tag);for(const k in at)e.setAttribute(k,at[k]);if(par)par.appendChild(e);return e};
+const cache={};let cur=0,found=new Set(),escaped=false,panel=null;
+sky.setAttribute('geometry','primitive:sphere;radius:50;segmentsWidth:64;segmentsHeight:32');
+sky.setAttribute('scale','-1 1 1');sky.setAttribute('position','0 1.6 0');
+
+function pano(i){const key=i+(i==3&&escaped?'o':'');if(!cache[key]){seed=7+i;const c=mk(W,H),g=c.getContext('2d');S[i].d(g,escaped);grain(g);cache[key]=reg(c,'pano_'+key)}return cache[key]}
+function place(e,yaw,p){const a=yaw*D,b=p*D;e.setAttribute('position',`${R*Math.cos(b)*Math.sin(a)} ${1.6+R*Math.sin(b)} ${-R*Math.cos(b)*Math.cos(a)}`);e.setAttribute('rotation',`${p} ${-yaw} 0`)}
+function status(){bar.textContent=`${S[cur].n} · clues ${[...found].filter(k=>k.startsWith(cur+':')).length}/2 · click ? circles, click the arrow to walk on`}
+function closePanel(){if(panel){panel.remove();panel=null}pcv.forEach(c=>c.remove());pcv.length=0}
+
+let cvn=0;const pcv=[],scv=[];
+// Text drawn on a canvas (no external font files needed). Returns a plane with .hM = height in metres.
+function label(par,list,value,pos,w,col,px){
+  const c=mk(1024,16),g=c.getContext('2d');g.font='bold '+px+'px Arial';
+  const lines=[];let cu='';String(value).split(' ').forEach(wd=>{const t=cu?cu+' '+wd:wd;if(g.measureText(t).width>980&&cu){lines.push(cu);cu=wd}else cu=t});lines.push(cu);
+  const lh=px*1.3;c.height=Math.ceil(lines.length*lh+16);
+  g.font='bold '+px+'px Arial';g.fillStyle=col;g.textAlign='center';g.textBaseline='middle';g.shadowColor='#000';g.shadowBlur=5;
+  lines.forEach((l,i)=>g.fillText(l,512,8+lh*(i+.5)));
+  const id='cv'+(cvn++);reg(c,id);list.push(c);
+  const e=E('a-plane',{position:pos,width:w,height:w*c.height/1024,material:'shader:flat;transparent:true;src:#'+id},par);e.hM=w*c.height/1024;return e}
+function showPanel(title,body,keypad){
+  closePanel();panel=E('a-entity',{position:'0 0 -1.3'});
+  const bd=label(panel,pcv,body,'0 0 .02',1.5,'#fff',50),h=bd.hM+.8+(keypad?.6:0);
+  const bg=E('a-plane',{class:'clickable',width:1.8,height:h,material:'shader:flat;color:#0b1626;opacity:.94;transparent:true'},panel);
+  bg.addEventListener('click',closePanel);
+  label(panel,pcv,title,`0 ${h/2-.15} .02`,1.2,'#7ff',64);
+  const top=h/2-.32;bd.setAttribute('position',`0 ${top-bd.hM/2} .02`);
+  if(keypad){const by=top-bd.hM-.25;SYMS.forEach((s,i)=>{const x=(i-1.5)*.4,b=E('a-plane',{class:'clickable',width:.32,height:.32,position:`${x} ${by} .02`,material:'shader:flat;src:'+btnTex(s[0])},panel);
+    label(panel,pcv,s[1],`${x} ${by-.25} .02`,.36,'#cde',46);
+    b.addEventListener('click',e=>{e.stopPropagation();if(s[0]=='crescent')escape();else showPanel('KEYPAD','Wrong symbol. The lock buzzes. Check the hint and try again.',true)})})}
+  label(panel,pcv,keypad?'click the background to close':'click to close',`0 ${-h/2+.1} .02`,1.1,'#89a',38);
+  cam.appendChild(panel)}
+function escape(){escaped=true;go(3,true);showPanel('The gate opens','You made it out.')}
+
+function go(i,keep){
+  cur=i;closePanel();hs.innerHTML='';scv.forEach(c=>c.remove());scv.length=0;sky.setAttribute('material',{shader:'flat',src:pano(i)});
+  if(!keep){const lc=cam.components['look-controls'];if(lc){lc.yawObject.rotation.y=0;lc.pitchObject.rotation.x=0}}
+  const s=S[i];
+  s.hs.forEach((h,k)=>{
+    const g=E('a-entity',{},hs);place(g,h.y,h.p);
+    const pl=E('a-plane',{class:'clickable',width:1.1,height:1.1,material:`shader:flat;transparent:true;src:${HT}`,animation:'property:scale;dir:alternate;dur:900;loop:true;from:1 1 1;to:1.15 1.15 1;easing:easeInOutSine'},g);
+    label(g,scv,h.l,'0 -.8 .01',1.5,'#fff',60);
+    pl.addEventListener('click',()=>{found.add(i+':'+k);status();h.keypad?showPanel('KEYPAD','Which symbol appeared in the tunnel?',true):showPanel(h.l,h.t)});
+  });
+  if(!s.a.needsEscape||escaped){
+    const g=E('a-entity',{},hs);place(g,s.a.y,s.a.p);
+    const ar=E('a-plane',{class:'clickable',width:1.5,height:1.5,material:`shader:flat;transparent:true;src:${AT}`,animation:'property:position;dir:alternate;dur:800;loop:true;from:0 .12 0;to:0 -.12 0;easing:easeInOutSine'},g);
+    label(g,scv,s.a.l,'0 -1 .01',1.8,'#ffd24a',60);
+    ar.addEventListener('click',()=>{if(busy)return;if(s.a.to==0){escaped=false;found.clear();go(0)}else walkTo(s.a.y,s.a.to)});
+  }
+  status();
+}
+// ---------- WALKING ----------
+const rig=$('rig'),tasks=[];let busy=false;
+const fade=E('a-plane',{width:3,height:3,position:'0 0 -.3',material:'shader:flat;color:#000;opacity:0;transparent:true'},cam);
+AFRAME.registerComponent('walker',{tick(){const n=performance.now();for(let i=tasks.length-1;i>=0;i--){const T=tasks[i],k=Math.min(1,(n-T.t0)/T.ms);T.f(k);if(k>=1){tasks.splice(i,1);T.r()}}}});
+const anim=(ms,f)=>new Promise(r=>tasks.push({t0:performance.now(),ms,f,r}));
+const ez=k=>k*k*(3-2*k),setFade=v=>fade.setAttribute('material','opacity',v);
+async function walkTo(yaw,to){
+  busy=true;closePanel();const a=yaw*D,sx=Math.sin(a),sz=-Math.cos(a);
+  await anim(1600,k=>{const e=ez(k)*6;rig.object3D.position.set(sx*e,Math.sin(k*Math.PI*6)*.035,sz*e);setFade(Math.max(0,(k-.5)*2))});
+  go(to);
+  await anim(1400,k=>{rig.object3D.position.set(0,Math.sin(k*Math.PI*5)*.03,(1-ez(k))*3);setFade(Math.max(0,1-k*2.2))});
+  rig.object3D.position.set(0,0,0);setFade(0);busy=false}
+const scene=document.querySelector('a-scene');scene.setAttribute('walker','');
+const start=()=>{try{go(0);showPanel('THE LAST GATE','The arena is sealed. Look around: click, tap or point at glowing ? circles for clues, and follow the yellow arrow to escape.')}catch(e){bar.textContent='Error: '+e.message;console.error(e)}};
+scene.hasLoaded?start():scene.addEventListener('loaded',start);
+</script>
+</body>
+</html>
